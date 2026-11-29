@@ -118,6 +118,10 @@ export async function createTestContext(
     capture: async () => null,
     realpath: async (path) => path,
     refreshInBackground: () => {},
+    // Tests opt in to image previews by passing a loader; by default sharp is "not installed".
+    loadImageLibrary: async () => {
+      throw new Error('sharp is not available in tests');
+    },
     scriptPath: '/usr/local/lib/node_modules/filecafe/dist/cli.js',
     userAgent: 'filecafe-cli/test',
     ...overrides,

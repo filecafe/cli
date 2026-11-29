@@ -5,7 +5,7 @@ import { collectionsCommand, createCollectionCommand } from './commands/collecti
 import { loginCommand } from './commands/login.ts';
 import { logoutCommand } from './commands/logout.ts';
 import { upgradeCommand } from './commands/upgrade.ts';
-import { uploadCommand } from './commands/upload.ts';
+import { uploadCommand, type UploadCommandOptions } from './commands/upload.ts';
 import { whoamiCommand } from './commands/whoami.ts';
 import { CliError, createDefaultContext, type Context } from './context.ts';
 import type { GlobalOptions } from './session.ts';
@@ -29,6 +29,7 @@ Environment:
   FILECAFE_TOKEN   API token; takes precedence over the saved login
   FILECAFE_URL     Site URL (default: https://file.cafe)
   FILECAFE_NO_UPDATE_CHECK   Set to turn off the new-version check (NO_UPDATE_NOTIFIER works too)
+  FILECAFE_NO_PREVIEWS       Set to upload photos without drawing previews (same as upload --no-previews)
 
 Exit codes: 0 on success, 1 on any failure. Errors and progress go to stderr.
 `;
@@ -42,6 +43,10 @@ Output:
               "url": "https://file.cafe/...", "password_protected": false, "expires_at": "2026-11-07T12:00:00+00:00"}
              {"file": "b.png", "ok": false, "error": "No such file."}
   Exit code is 0 if every file uploaded, 1 if any failed.
+
+  Photos (JPEG, PNG, WebP, AVIF, GIF up to 32 MiB) get a thumbnail, tile and resized preview,
+  drawn on this machine with the optional sharp package, like uploads from the website. Without
+  sharp, or with --no-previews / FILECAFE_NO_PREVIEWS, they upload without previews.
 
   With --new-collection, the files are uploaded first, then one collection is created holding
   the ones that uploaded. Piped or --quiet output is just the collection's URL, and --json prints
@@ -140,8 +145,9 @@ export function createProgram(context: Context): Command {
     .option('--new-collection <name>', 'create a collection with this name holding the uploaded files')
     .option('--json', 'print a JSON array of per-file results on stdout')
     .option('-q, --quiet', 'no progress or notices on stderr (errors are still printed)')
+    .option('--no-previews', "don't draw image previews for photos (env: FILECAFE_NO_PREVIEWS)")
     .addHelpText('after', UPLOAD_EXAMPLES)
-    .action((files: string[], options: { collection?: string; newCollection?: string; json?: boolean; quiet?: boolean }, command: Command) =>
+    .action((files: string[], options: UploadCommandOptions, command: Command) =>
       execute(context, () => uploadCommand(files, options, globals(command), context), { quiet: options.quiet }),
     );
 

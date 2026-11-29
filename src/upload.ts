@@ -1,5 +1,6 @@
 import { openAsBlob } from 'node:fs';
 import { ApiError, type ApiClient, type FetchLike } from './api.ts';
+import type { ImageVariants } from './previews.ts';
 
 export interface SignedTarget {
   url: string;
@@ -8,6 +9,10 @@ export interface SignedTarget {
 
 interface StartedUploadBase {
   id: string;
+  /** Where to PUT each preview the start request announced, or null when none was announced. */
+  thumbnail?: SignedTarget | null;
+  tile?: SignedTarget | null;
+  preview?: SignedTarget | null;
 }
 
 export type StartedUpload = StartedUploadBase &
@@ -43,6 +48,8 @@ export interface UploadOptions {
   size: number;
   mimeType: string;
   collectionId?: string;
+  /** Previews drawn from the file (see previews.ts); they upload alongside it. */
+  variants?: ImageVariants;
   /** Parallel part uploads for multipart files. */
   concurrency?: number;
   /** Retries per part for network errors and 5xx responses. */
@@ -56,6 +63,14 @@ export interface UploadOptions {
 const DEFAULT_CONCURRENCY = 4;
 const DEFAULT_PART_RETRIES = 3;
 const DEFAULT_PART_TIMEOUT_MS = 15 * 60 * 1000;
+
+/** A preview is optional, so a failed one is retried once and then left out. */
+const VARIANT_RETRIES = 1;
+
+const VARIANT_KINDS = ['thumbnail', 'tile', 'preview'] as const;
+
+/** Short, like the browser's, so a stalled preview doesn't hold back publishing the file. */
+const VARIANT_TIMEOUT_MS = { thumbnail: 15_000, tile: 15_000, preview: 30_000 };
 
 /**
  * Multipart uploads use the start response's URLs for the first batch of parts and fetch each
@@ -257,9 +272,69 @@ async function runPool(
   }
 }
 
+/** The start request's preview fields: each drawn rung's byte size, and the upright dimensions. */
+function variantFields(variants: ImageVariants | undefined): Record<string, number> {
+  if (!variants || variants.width === null || variants.height === null) {
+    return {};
+  }
+
+  const fields: Record<string, number> = { image_width: variants.width, image_height: variants.height };
+
+  for (const kind of VARIANT_KINDS) {
+    const bytes = variants[kind];
+
+    if (bytes) {
+      fields[`${kind}_size`] = bytes.length;
+    }
+  }
+
+  return fields;
+}
+
 /**
- * Upload one file: start the upload, PUT each part (in parallel for multipart), then complete
- * it. file.cafe checks the stored file when completing, so nothing else needs to be sent back.
+ * PUT each preview file.cafe signed a URL for. Never rejects: completing the upload keeps only
+ * the previews that arrived intact, and the file is published either way.
+ */
+async function putVariants(
+  options: UploadOptions,
+  started: StartedUpload,
+  signal: AbortSignal,
+): Promise<void> {
+  const variants = options.variants;
+
+  if (!variants) {
+    return;
+  }
+
+  await Promise.all(
+    VARIANT_KINDS.map(async (kind) => {
+      const bytes = variants[kind];
+      const target: unknown = started[kind];
+
+      if (!bytes || !isSignedTarget(target)) {
+        return;
+      }
+
+      try {
+        await putPart(target, new Blob([new Uint8Array(bytes)], { type: 'image/webp' }), {
+          fetch: options.fetch,
+          sleep: options.sleep,
+          maxRetries: VARIANT_RETRIES,
+          timeoutMs: VARIANT_TIMEOUT_MS[kind],
+          signal,
+          label: `${options.filename} (${kind})`,
+        });
+      } catch {
+        // Left out; the file shows without this preview.
+      }
+    }),
+  );
+}
+
+/**
+ * Upload one file: start the upload, PUT each part (in parallel for multipart) and any previews,
+ * then complete it. file.cafe checks the stored file when completing, so nothing else needs to be
+ * sent back.
  */
 export async function uploadFile(options: UploadOptions): Promise<CompletedUpload> {
   const { client, size } = options;
@@ -269,12 +344,26 @@ export async function uploadFile(options: UploadOptions): Promise<CompletedUploa
     throw new Error(`${options.path} changed size while uploading. Please retry.`);
   }
 
-  const started = await client.request<StartedUpload>('POST', '/api/v1/uploads', {
+  const fields = {
     filename: options.filename,
     size,
     mime_type: options.mimeType,
     ...(options.collectionId ? { collection_id: options.collectionId } : {}),
-  });
+  };
+  const previewFields = variantFields(options.variants);
+  let started: StartedUpload;
+
+  try {
+    started = await client.request<StartedUpload>('POST', '/api/v1/uploads', { ...fields, ...previewFields });
+  } catch (error) {
+    // Preview bytes count toward the upload allowance, so a file that fits on its own can be
+    // refused with them. Previews never make an upload fail: try once more without them.
+    if (!(error instanceof ApiError && error.status === 422) || Object.keys(previewFields).length === 0) {
+      throw error;
+    }
+
+    started = await client.request<StartedUpload>('POST', '/api/v1/uploads', fields);
+  }
 
   const { targets, partSize } = planTransfer(started, size);
   const partUrls = createPartUrls(options, started, targets);
@@ -283,7 +372,8 @@ export async function uploadFile(options: UploadOptions): Promise<CompletedUploa
 
   options.onProgress?.(0, size);
 
-  await runPool(targets.length, options.concurrency ?? DEFAULT_CONCURRENCY, controller, async (index) => {
+  const variantsUploaded = putVariants(options, started, controller.signal);
+  const partsUploaded = runPool(targets.length, options.concurrency ?? DEFAULT_CONCURRENCY, controller, async (index) => {
     const start = index * partSize;
     const end = Math.min(start + partSize, size);
 
@@ -300,6 +390,9 @@ export async function uploadFile(options: UploadOptions): Promise<CompletedUploa
       },
     });
   });
+
+  // A failed original aborts its previews too (they never reject).
+  await Promise.all([partsUploaded, variantsUploaded]);
 
   return client.request<CompletedUpload>(
     'PUT',

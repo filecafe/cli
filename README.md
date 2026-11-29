@@ -64,6 +64,7 @@ filecafe upload video.mp4 --collection <uuid>  # add to an existing collection
 filecafe upload *.png --new-collection "Shots" # share them all on one collection page
 filecafe upload report.pdf --json              # machine-readable output
 filecafe upload big.mov --quiet                # no progress output
+filecafe upload photo.jpg --no-previews        # skip drawing image previews (faster in CI)
 ```
 
 In a terminal each upload ends with a summary:
@@ -78,6 +79,26 @@ Expires: November 7th 2026
 When the output is piped (scripts, CI, AI agents) or with `--quiet`, stdout is just the share URLs, one per line.
 
 Files are uploaded one after another; large files (over 64 MiB) are split into parts that upload in parallel. Every input is checked before anything is uploaded: if any path is missing or is not a regular file, nothing is uploaded.
+
+### Image previews
+
+Photos get the same previews as uploads from the file.cafe website: a small thumbnail, a square
+tile for grids, and a resized preview for the share page. filecafe draws them on your machine
+before uploading, with [sharp](https://sharp.pixelplumbing.com), which npm installs alongside
+filecafe as an optional dependency.
+
+- JPEG, PNG, WebP, AVIF and GIF files up to 32 MiB and 40 megapixels get previews. GIFs get a
+  thumbnail and tile but no resized preview, so their animation is kept. HEIC and PDF files upload
+  without previews.
+- Photos are turned upright using their EXIF orientation first, like a browser shows them.
+- With several files, the next photo's previews are drawn while the current file uploads.
+- Previews never make an upload fail. If sharp isn't installed (for example with
+  `npm install --omit=optional`) or can't load on your platform, if a photo can't be read, or if a
+  preview fails to upload, the file uploads without it. Set `FILECAFE_DEBUG=1` to see why a photo
+  got no previews.
+
+CI and scripts that don't need previews can skip drawing them with `--no-previews` or by setting
+`FILECAFE_NO_PREVIEWS=1`.
 
 ### `--json` output
 
@@ -237,10 +258,11 @@ collection objects.
 | --- | --- | --- |
 | Site URL | `--url <url>`, then `FILECAFE_URL`, then the URL you logged in to | `https://file.cafe` |
 | API token | `FILECAFE_TOKEN`, then the token saved by `filecafe login` | none |
+| Image previews | `upload --no-previews` or `FILECAFE_NO_PREVIEWS=1` turns them off | on for photos |
 
 A saved token is only ever sent to the site it was issued for. To work against another server (for example a local development site), log in to it explicitly: `filecafe login --url http://file-cafe.test`.
 
-Set `FILECAFE_DEBUG=1` to print stack traces for unexpected errors.
+Set `FILECAFE_DEBUG=1` to print stack traces for unexpected errors, and the reason a photo got no previews.
 
 Output is only colored in a terminal, never when piped. Set `NO_COLOR=1` to turn colors off, or `FORCE_COLOR=1` to keep them when piping.
 

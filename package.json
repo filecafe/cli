@@ -41,5 +41,8 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/filecafe/cli.git"
+  },
+  "optionalDependencies": {
+    "sharp": "^0.35.5"
   }
 }

@@ -7,6 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import type { FetchLike } from './api.ts';
 import type { ConfigEnvironment } from './config.ts';
+import { createImageLibraryLoader, type ImageLibraryLoader } from './previews.ts';
 import { VERSION } from './version.ts';
 
 export interface Output {
@@ -37,6 +38,8 @@ export interface Context extends ConfigEnvironment {
   realpath: (path: string) => Promise<string | null>;
   /** Start a detached process that refreshes the update cache at `cachePath`. */
   refreshInBackground: (cachePath: string) => void;
+  /** Load sharp for drawing image previews; rejects when it is not installed or does not load. */
+  loadImageLibrary: ImageLibraryLoader;
   /** The script that started the CLI (process.argv[1]). */
   scriptPath: string;
   userAgent: string;
@@ -140,6 +143,7 @@ export function createDefaultContext(): Context {
     capture,
     realpath: (path) => realpath(path).catch(() => null),
     refreshInBackground,
+    loadImageLibrary: createImageLibraryLoader(),
     scriptPath: process.argv[1] ?? '',
     userAgent: `filecafe-cli/${VERSION} node/${process.versions.node} (${process.platform})`,
   };

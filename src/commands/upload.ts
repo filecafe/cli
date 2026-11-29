@@ -4,6 +4,7 @@ import { ApiError } from '../api.ts';
 import { createCollection, CollectionIncompleteError, validateCollectionName, type Collection } from '../collections.ts';
 import { CliError, type Context } from '../context.ts';
 import { guessMimeType } from '../mime.ts';
+import { drawPreviews, isPreviewImage, noVariants, type ImageVariants } from '../previews.ts';
 import { requireSession, type GlobalOptions } from '../session.ts';
 import { colorsFor, styledUrl } from '../terminal.ts';
 import { uploadFile, type CompletedUpload } from '../upload.ts';
@@ -14,6 +15,8 @@ export interface UploadCommandOptions {
   newCollection?: string;
   json?: boolean;
   quiet?: boolean;
+  /** False (--no-previews) uploads photos without drawing previews. */
+  previews?: boolean;
   /** Parallel part uploads per file. */
   concurrency?: number;
 }
@@ -146,6 +149,35 @@ async function validateFile(file: string): Promise<ValidFile | { file: string; e
   }
 }
 
+/**
+ * Previews for the file at `index`: none for other files, indexes past the end, or with
+ * --no-previews / FILECAFE_NO_PREVIEWS. Drawing never rejects.
+ */
+function createPreviewDrawer(files: ValidFile[], options: UploadCommandOptions, context: Context, debug?: (message: string) => void) {
+  const enabled = options.previews !== false && !context.env.FILECAFE_NO_PREVIEWS;
+
+  const photoAt = (index: number) => {
+    const entry = files[index];
+
+    if (!enabled || !entry) {
+      return null;
+    }
+
+    const mimeType = guessMimeType(uploadFilename(entry.file));
+
+    return isPreviewImage(mimeType, entry.size) ? { path: entry.file, size: entry.size, mimeType } : null;
+  };
+
+  return {
+    willDraw: (index: number): boolean => photoAt(index) !== null,
+    draw(index: number): Promise<ImageVariants> {
+      const photo = photoAt(index);
+
+      return photo ? drawPreviews({ ...photo, loadImageLibrary: context.loadImageLibrary, debug }) : Promise.resolve(noVariants);
+    },
+  };
+}
+
 function createProgress(context: Context, enabled: boolean) {
   let active = false;
 
@@ -233,18 +265,31 @@ export async function uploadCommand(
     }
   } else {
     let fatal: string | null = null;
+    const valid = checked as ValidFile[];
+    const debug = context.env.FILECAFE_DEBUG ? (message: string) => notice(`Debug: ${message}`) : undefined;
+    const previews = createPreviewDrawer(valid, options, context, debug);
+    let nextPreviews = previews.draw(0);
 
-    for (const { file, size } of checked as ValidFile[]) {
+    for (const [index, { file, size }] of valid.entries()) {
       let result: UploadResult;
 
       if (fatal !== null) {
         result = { file, ok: false, error: fatal };
       } else {
         const filename = uploadFilename(file);
-        progress.update(`Uploading ${err.bold(filename)} (${formatBytes(size)})...`);
+        const mimeType = guessMimeType(filename);
         let lastDrawn = -Infinity;
 
         try {
+          if (previews.willDraw(index)) {
+            progress.update(`Drawing previews for ${err.bold(filename)}...`);
+          }
+
+          const variants = await nextPreviews;
+          // The next photo's previews are drawn while this file uploads.
+          nextPreviews = previews.draw(index + 1);
+          progress.update(`Uploading ${err.bold(filename)} (${formatBytes(size)})...`);
+
           const completed: CompletedUpload = await uploadFile({
             client,
             fetch: context.fetch,
@@ -252,8 +297,9 @@ export async function uploadCommand(
             path: file,
             filename,
             size,
-            mimeType: guessMimeType(filename),
+            mimeType,
             collectionId: options.collection,
+            variants,
             concurrency: options.concurrency,
             now: context.now,
             onProgress: (uploaded, total) => {
