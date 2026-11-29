@@ -10,6 +10,7 @@
     "ai-agents"
   ],
   "homepage": "https://file.cafe",
+  "license": "MIT",
   "type": "module",
   "bin": {
     "filecafe": "dist/cli.js",

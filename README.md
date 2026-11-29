@@ -275,3 +275,7 @@ npm run dev -- --url http://file-cafe.test whoami   # run from source
 ```
 
 Releases are published to npm from GitHub Actions when a `v*` tag is pushed (npm trusted publishing with provenance). Bump `version` in `package.json` to match the tag first.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
