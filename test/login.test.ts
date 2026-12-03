@@ -9,8 +9,8 @@ import { BASE, bodyJson, createTestContext, json, mockFetch, text, type Recorded
 const STARTED = {
   device_code: 'secret-device-code',
   user_code: 'WDJB-MJHT',
-  verification_uri: `${BASE}/cli/device`,
-  verification_uri_complete: `${BASE}/cli/device?code=WDJB-MJHT`,
+  verification_uri: `${BASE}/device`,
+  verification_uri_complete: `${BASE}/device?code=WDJB-MJHT`,
   expires_in: 600,
   interval: 5,
 };
@@ -22,11 +22,11 @@ function loginServer(...statuses: Array<Response | Record<string, string>>) {
   let polls = 0;
 
   return mockFetch((call: RecordedCall) => {
-    if (call.url === `${BASE}/api/v1/cli/logins`) {
+    if (call.url === `${BASE}/api/v1/device-logins`) {
       return json(201, { data: STARTED });
     }
 
-    if (call.url === `${BASE}/api/v1/cli/logins/token`) {
+    if (call.url === `${BASE}/api/v1/device-logins/token`) {
       const status = statuses[Math.min(polls++, statuses.length - 1)]!;
 
       return status instanceof Response ? status : json(200, { data: status });
@@ -52,7 +52,7 @@ describe('browser login', () => {
     assert.deepEqual(await bodyJson(calls[0]?.body), { name: hostname() });
     assert.deepEqual(await bodyJson(calls[1]?.body), { device_code: 'secret-device-code' });
     assert.match(stderr(), /Your one-time code: WDJB-MJHT/);
-    assert.match(stderr(), new RegExp(`visit ${BASE}/cli/device and enter the code`));
+    assert.match(stderr(), new RegExp(`visit ${BASE}/device and enter the code`));
     assert.deepEqual(opened, [STARTED.verification_uri_complete]);
     assert.deepEqual(waits, [5000, 5000]);
     assert.equal(calls.at(-1)?.headers.authorization, 'Bearer 1|from-browser');
@@ -71,7 +71,7 @@ describe('browser login', () => {
     await loginCommand({}, {}, context);
 
     assert.ok(
-      err.includes(`visit \u001B]8;;${STARTED.verification_uri_complete}\u0007${BASE}/cli/device\u001B]8;;\u0007 and enter the code`),
+      err.includes(`visit \u001B]8;;${STARTED.verification_uri_complete}\u0007${BASE}/device\u001B]8;;\u0007 and enter the code`),
     );
     assert.match(err, /\r⠋ Waiting for approval\.\.\.\r\u001B\[2K/);
     assert.match(err, /\nRun "filecafe upload <file>" to share a file\.\n$/);
@@ -113,7 +113,7 @@ describe('browser login', () => {
     let advanceClock = (_ms: number) => {};
     let polls = 0;
     const { fetch } = mockFetch((call) => {
-      if (call.url.endsWith('/api/v1/cli/logins')) {
+      if (call.url.endsWith('/api/v1/device-logins')) {
         return json(201, { data: STARTED });
       }
 
@@ -131,7 +131,7 @@ describe('browser login', () => {
   it('keeps polling through network errors and server failures', async () => {
     let polls = 0;
     const { fetch } = mockFetch((call) => {
-      if (call.url.endsWith('/api/v1/cli/logins')) {
+      if (call.url.endsWith('/api/v1/device-logins')) {
         return json(201, { data: STARTED });
       }
 

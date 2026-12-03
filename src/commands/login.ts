@@ -56,7 +56,7 @@ function isStartedLogin(value: unknown): value is StartedLogin {
  */
 async function pollLogin(client: ApiClient, deviceCode: string): Promise<LoginStatus> {
   try {
-    return await client.request<LoginStatus>('POST', '/api/v1/cli/logins/token', { device_code: deviceCode });
+    return await client.request<LoginStatus>('POST', '/api/v1/device-logins/token', { device_code: deviceCode });
   } catch (error) {
     if (error instanceof ApiError && (error.status === null || error.status >= 500)) {
       return { status: 'pending' };
@@ -73,7 +73,7 @@ async function pollLogin(client: ApiClient, deviceCode: string): Promise<LoginSt
  */
 async function tokenFromBrowser(context: Context, baseUrl: string): Promise<string> {
   const client = clientFor(context, baseUrl, undefined, (message) => context.stderr.write(`${message}\n`));
-  const login = await client.request<unknown>('POST', '/api/v1/cli/logins', { name: hostname() });
+  const login = await client.request<unknown>('POST', '/api/v1/device-logins', { name: hostname() });
 
   if (!isStartedLogin(login)) {
     throw new CliError(`Unexpected response from ${baseUrl} when starting the login. Check the --url option / FILECAFE_URL.`);
