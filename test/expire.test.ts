@@ -4,7 +4,7 @@ import { expireCommand } from '../src/commands/expire.ts';
 import { describeExpiry, uploadCommand } from '../src/commands/upload.ts';
 import { describeFileRetention, whoamiCommand } from '../src/commands/whoami.ts';
 import { parseRetentionDays, retentionDaysBetween } from '../src/retention.ts';
-import { BASE, bodyJson, createTestContext, json, mockFetch, stored, tempFile, type Handler } from './helpers.ts';
+import { BASE, bodyJson, createTestContext, json, mockFetch, stored, tempFile, type Handler, withBatchUploads } from './helpers.ts';
 
 const FILE_ID = '9d3c3f8e-5a8b-4c1e-9f0a-2b7d6e4c1a90';
 // Midday UTC, so the dates are the same in every time zone the tests run in.
@@ -37,7 +37,7 @@ interface ServerOptions {
 
 /** A fake file.cafe for a free account: uploads are kept 7 days and can be kept up to 14. */
 function server(options: ServerOptions = {}): Handler {
-  return async (call) => {
+  return withBatchUploads(async (call) => {
     if (call.method === 'GET' && call.url === `${BASE}/api/v1/account`) {
       return (options.account ?? account)();
     }
@@ -80,7 +80,7 @@ function server(options: ServerOptions = {}): Handler {
     }
 
     throw new Error(`Unexpected ${call.method} ${call.url}`);
-  };
+  });
 }
 
 describe('filecafe upload --expires', () => {
@@ -189,8 +189,8 @@ describe('filecafe upload --expires', () => {
       server({
         retention: () =>
           json(422, {
-            message: 'Choose a retention period that ends in the future.',
-            errors: { retention_days: ['Choose a retention period that ends in the future. Days are counted from the original upload.'] },
+            message: "This file's expiry can no longer be changed.",
+            errors: { retention_days: ["This file's expiry can no longer be changed."] },
           }),
       }),
     );
@@ -201,7 +201,7 @@ describe('filecafe upload --expires', () => {
     assert.equal(stdout(), `${BASE}/f/one.txt\n`);
     assert.equal(
       stderr(),
-      `${file}: uploaded, but its expiry was not changed: Choose a retention period that ends in the future. Days are counted from the original upload.\n`,
+      `${file}: uploaded, but its expiry was not changed: This file's expiry can no longer be changed.\n`,
     );
   });
 
@@ -282,6 +282,37 @@ describe('filecafe expire', () => {
     assert.deepEqual(JSON.parse(asJson.stdout()), { id: FILE_ID, expires_at: '2026-12-11T12:00:00+00:00', retention_days: 3 });
   });
 
+  it('shows the expiry the server set, which can be capped at the limit after upload', async () => {
+    // Asked for 7 days, 10 days after upload: the server stops at the 14-day limit.
+    const capped = () => json(200, { data: { expires_at: '2026-12-22T12:00:00+00:00', retention_days: 14 } });
+    const { fetch } = mockFetch(server({ retention: capped }));
+    let out = '';
+    const { context } = await createTestContext(fetch, {
+      env: { FILECAFE_TOKEN: 't', NO_COLOR: '1' },
+      stdout: { isTTY: true, write: (chunk: string) => (out += chunk) },
+    });
+
+    assert.equal(await expireCommand(FILE_ID, '7', {}, {}, context), 0);
+    assert.equal(out, 'Expires December 22nd 2026 (14 days after upload)\n');
+
+    const asJson = await createTestContext(fetch, { env: { FILECAFE_TOKEN: 't' } });
+
+    assert.equal(await expireCommand(FILE_ID, '7', { json: true }, {}, asJson.context), 0);
+    assert.deepEqual(JSON.parse(asJson.stdout()), { id: FILE_ID, expires_at: '2026-12-22T12:00:00+00:00', retention_days: 14 });
+  });
+
+  it("doesn't mistake the days asked for as the days after upload", async () => {
+    const { fetch } = mockFetch(server({ retention: () => json(200, { data: { expires_at: '2026-12-12T12:00:00+00:00' } }) }));
+    let out = '';
+    const { context } = await createTestContext(fetch, {
+      env: { FILECAFE_TOKEN: 't', NO_COLOR: '1' },
+      stdout: { isTTY: true, write: (chunk: string) => (out += chunk) },
+    });
+
+    assert.equal(await expireCommand(FILE_ID, '1', {}, {}, context), 0);
+    assert.equal(out, 'Expires December 12th 2026\n');
+  });
+
   it("finds a file by its share URL in the account's files", async () => {
     const page1 = Array.from({ length: 50 }, (_, i) => ({ id: `other-${i}`, url: `${BASE}/other${i}.png` }));
     const page2 = [{ id: FILE_ID, url: `${BASE}/9e54VITGmPY.png` }];
@@ -325,7 +356,7 @@ describe('filecafe expire', () => {
 
   for (const message of [
     'This file can be kept for at most 14 days from upload.',
-    'Choose a retention period that ends in the future. Days are counted from the original upload.',
+    "This file's expiry can no longer be changed.",
     'Files do not expire while your subscription is active.',
   ]) {
     it(`shows the server's reason when it refuses: ${message}`, async () => {

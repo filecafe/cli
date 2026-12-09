@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { truncate, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { createApiClient } from '../src/api.ts';
+import { MAX_BATCH_FILES } from '../src/batch-upload.ts';
 import { uploadCommand } from '../src/commands/upload.ts';
 import {
   createImageLibraryLoader,
@@ -28,6 +29,7 @@ import {
   tempFile,
   type Handler,
   type RecordedCall,
+  withBatchUploads,
 } from './helpers.ts';
 
 type Rung = 'thumbnail' | 'tile' | 'preview';
@@ -241,7 +243,7 @@ function startWithVariants(body: Record<string, unknown>, id = 'upload-1') {
 }
 
 function photoServer(variantResponse: (call: RecordedCall) => Response = () => stored()): Handler {
-  return async (call) => {
+  return withBatchUploads(async (call) => {
     if (call.method === 'POST' && call.url === `${BASE}/api/v1/uploads`) {
       const body = (await bodyJson(call.body)) as Record<string, unknown>;
 
@@ -265,7 +267,7 @@ function photoServer(variantResponse: (call: RecordedCall) => Response = () => s
     }
 
     throw new Error(`Unexpected ${call.method} ${call.url}`);
-  };
+  });
 }
 
 const VARIANTS: ImageVariants = {
@@ -408,8 +410,12 @@ describe('filecafe upload with previews', () => {
 
     const starts = await Promise.all(calls.filter((call) => call.method === 'POST').map((call) => bodyJson(call.body)));
     assert.deepEqual(starts, [
-      { filename: 'a.jpg', size: 5, mime_type: 'image/jpeg', image_width: 4000, image_height: 3000, thumbnail_size: 1000, tile_size: 5000, preview_size: 20000 },
-      { filename: 'notes.txt', size: 5, mime_type: 'text/plain' },
+      {
+        files: [
+          { filename: 'a.jpg', size: 5, mime_type: 'image/jpeg', image_width: 4000, image_height: 3000, thumbnail_size: 1000, tile_size: 5000, preview_size: 20000 },
+          { filename: 'notes.txt', size: 5, mime_type: 'text/plain' },
+        ],
+      },
     ]);
     assert.deepEqual(
       calls.filter((call) => /\/(thumbnail|tile|preview)$/.test(call.url)).map((call) => call.url).sort(),
@@ -418,26 +424,30 @@ describe('filecafe upload with previews', () => {
     assert.deepEqual(fake.opened.map((entry) => entry.input), [photo]);
   });
 
-  it('draws the next photo while the current file uploads', async () => {
+  it('draws a batch\'s photos before starting it, and the next batch\'s while it uploads', async () => {
     const events: string[] = [];
     const { fetch } = mockFetch(async (call) => {
       if (call.method === 'POST') {
-        events.push(`start ${String(((await bodyJson(call.body)) as { filename: string }).filename)}`);
+        const body = (await bodyJson(call.body)) as { files: { filename: string }[] };
+        events.push(`start ${body.files.length}`);
       }
 
       return photoServer()(call);
     });
     const fake = fakeSharp(JPEG);
     const library: ImageLibrary = (input, options) => {
-      events.push(`draw ${input.slice(-5)}`);
+      events.push(`draw ${basename(input)}`);
 
       return fake.library(input, options);
     };
     const { context } = await createTestContext(fetch, { env: { FILECAFE_TOKEN: 't' }, loadImageLibrary: async () => library });
-    const files = await photos('a.jpg', 'b.jpg', 'c.jpg');
+    const files = await photos(...Array.from({ length: MAX_BATCH_FILES + 1 }, (_, index) => `${String(index).padStart(2, '0')}.jpg`));
 
     assert.equal(await uploadCommand(files, { json: true }, {}, context), 0);
-    assert.deepEqual(events, ['draw a.jpg', 'draw b.jpg', 'start a.jpg', 'draw c.jpg', 'start b.jpg', 'start c.jpg']);
+
+    const at = (event: string) => events.indexOf(event);
+    assert.ok(files.slice(0, MAX_BATCH_FILES).every((file) => at(`draw ${basename(file)}`) < at(`start ${MAX_BATCH_FILES}`)), events.join(', '));
+    assert.ok(at(`draw ${MAX_BATCH_FILES}.jpg`) < at('start 1'), events.join(', '));
   });
 
   it('uploads photos without previews when sharp cannot be loaded', async () => {

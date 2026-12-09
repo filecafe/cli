@@ -131,3 +131,49 @@ export async function createTestContext(
 }
 
 export const BASE = 'https://file.cafe';
+
+/**
+ * Serve file.cafe's batch upload endpoints from a fake that answers single uploads: each file of a
+ * batch start or completion goes to `handler` as its own request, and its answer becomes that
+ * file's entry, as the server's batch endpoints do.
+ */
+export function withBatchUploads(handler: Handler): Handler {
+  return async (call) => {
+    const match = /^(.*)\/api\/v1\/uploads\/batch$/.exec(call.url);
+
+    if (!match) {
+      return handler(call);
+    }
+
+    const base = match[1] ?? '';
+    const body = (await bodyJson(call.body)) as { collection_id?: string; files?: object[]; uploads?: { id: string }[] };
+    const responses =
+      call.method === 'POST'
+        ? (body.files ?? []).map((file) =>
+            handler({
+              ...call,
+              url: `${base}/api/v1/uploads`,
+              body: JSON.stringify({ ...file, ...(body.collection_id && { collection_id: body.collection_id }) }),
+            }),
+          )
+        : (body.uploads ?? []).map(({ id }) =>
+            handler({ ...call, url: `${base}/api/v1/uploads/${encodeURIComponent(id)}`, body: undefined }),
+          );
+    const data = await Promise.all(
+      responses.map(async (pending) => {
+        const response = await pending;
+        const answer = (await response.json()) as { data?: unknown; message?: string; errors?: Record<string, string[]> };
+
+        if (response.ok) {
+          return { data: answer.data };
+        }
+
+        const errors = answer.errors ?? { upload: [answer.message ?? `HTTP ${response.status}`] };
+
+        return { errors: Object.fromEntries(Object.entries(errors).map(([field, messages]) => [field, messages[0]])) };
+      }),
+    );
+
+    return json(200, { data });
+  };
+}

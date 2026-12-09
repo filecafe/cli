@@ -4,7 +4,7 @@ import { createApiClient } from '../src/api.ts';
 import { createCollection, CollectionIncompleteError, validateCollectionName } from '../src/collections.ts';
 import { collectionsCommand, createCollectionCommand } from '../src/commands/collections.ts';
 import { uploadCommand } from '../src/commands/upload.ts';
-import { BASE, bodyJson, createSleep, createTestContext, json, mockFetch, stored, tempFile, type Handler } from './helpers.ts';
+import { BASE, bodyJson, createSleep, createTestContext, json, mockFetch, stored, tempFile, type Handler, withBatchUploads } from './helpers.ts';
 
 function collection(overrides: Record<string, unknown> = {}) {
   return {
@@ -21,7 +21,7 @@ function collection(overrides: Record<string, unknown> = {}) {
 }
 
 /** A fake server: uploads of files named "bad*" fail; creating a collection echoes how many files it got. */
-const server: Handler = async (call) => {
+const server: Handler = withBatchUploads(async (call) => {
   if (call.method === 'POST' && call.url === `${BASE}/api/v1/uploads`) {
     const body = (await bodyJson(call.body)) as { filename: string };
 
@@ -55,7 +55,7 @@ const server: Handler = async (call) => {
   }
 
   throw new Error(`Unexpected ${call.method} ${call.url}`);
-};
+});
 
 describe('filecafe upload --new-collection', () => {
   it('uploads the files, creates a collection holding them in order, and prints only its URL when piped', async () => {

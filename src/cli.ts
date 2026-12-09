@@ -51,9 +51,10 @@ Output:
   Exit code is 0 if every file uploaded, 1 if any failed.
 
   Files are deleted a number of days after upload set by your account (paid plans keep them until
-  deleted); "filecafe whoami" shows how long. --expires <days> chooses another period, from 1 day
-  up to your account's limit, counted from the upload. If it can't be applied to an uploaded file,
-  the file keeps the default, its JSON result gets an "expiry_error", and the exit code is 1.
+  deleted); "filecafe whoami" shows how long. --expires <days> deletes each file that many days
+  after it uploads instead, from 1 day up to your account's limit. If it can't be applied to an
+  uploaded file, the file keeps the default, its JSON result gets an "expiry_error", and the exit
+  code is 1.
 
   Photos (JPEG, PNG, WebP, AVIF, GIF up to 32 MiB) get a thumbnail, tile and resized preview,
   drawn on this machine with the optional sharp package, like uploads from the website. Without
@@ -206,19 +207,20 @@ export function createProgram(context: Context): Command {
 
   program
     .command('expire')
-    .description('Choose how many days after upload one of your files is deleted')
+    .description('Choose how many days from now one of your files is deleted')
     .argument('<file>', 'the file\'s share URL or ID (as printed by upload)')
-    .argument('<days>', 'days to keep it, counted from when it was uploaded, e.g. 3 or 3d')
+    .argument('<days>', 'days from now to keep it, e.g. 3 or 3d')
     .option('--json', 'print {"id", "expires_at", "retention_days"} as JSON')
     .addHelpText(
       'after',
-      '\nDays always count from the original upload, so changing them doesn\'t restart the clock, and a\n' +
-        'period that would already have ended is refused. The longest allowed depends on your account;\n' +
-        '"filecafe whoami" shows it. Files on a paid plan never expire, so they can\'t be changed.\n' +
+      '\nDays count from now, from 1 up to your account\'s limit ("filecafe whoami" shows it). A file is\n' +
+        'never kept longer than that limit after its original upload, so a longer choice ends there, and\n' +
+        'expiry can\'t be changed in the last day before that limit. Files on a paid plan never expire,\n' +
+        'so they can\'t be changed.\n' +
         '\nOutput:\n' +
         '  Terminal: the new expiry date.\n' +
         '  Piped: the new expires_at (ISO 8601).\n' +
-        '  --json: {"id", "expires_at", "retention_days"}\n' +
+        '  --json: {"id", "expires_at", "retention_days"} (retention_days: whole days from upload to expires_at)\n' +
         '\nExamples:\n' +
         '  $ filecafe expire https://file.cafe/9e54VITGmPY.png 3d\n' +
         '  $ filecafe expire 9d3c3f8e-5a8b-4c1e-9f0a-2b7d6e4c1a90 1\n',

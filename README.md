@@ -144,9 +144,9 @@ The exit code is `0` if every file uploaded (and took its `--expires`), and `1` 
 Your account decides how long uploads are kept; `filecafe whoami` shows it.
 
 - On a free account, new uploads are deleted a set number of days after upload, and you can choose
-  any whole number of days from 1 up to your account's limit for each file, at any time. Days always
-  count from the original upload, so changing them doesn't restart the clock, and a choice that
-  would already have ended is refused.
+  to delete a file any whole number of days from now, from 1 up to your account's limit. A file is
+  never kept longer than that limit after its original upload, so a choice that would go past it
+  ends at the limit instead, and expiry can't be changed in the last day before the limit.
 - On a paid plan, files are kept until you delete them (`expires_at` is `null`, shown as `Never`),
   and their expiry can't be changed.
 - An account whose email address isn't verified yet can't change expiry.
@@ -161,7 +161,8 @@ filecafe expire 9d3c3f8e-5a8b-4c1e-9f0a-2b7d6e4c1a90 1 --json
 
 `--expires` is checked against your account before anything is uploaded, and applied to each file
 right after it uploads. `expire` prints the new expiry date in a terminal, the new `expires_at`
-when piped, and `{"id", "expires_at", "retention_days"}` with `--json`. Both exit with `1` and
+when piped, and `{"id", "expires_at", "retention_days"}` with `--json`, where `retention_days` is the
+whole days from upload to `expires_at` (not necessarily the days you chose). Both exit with `1` and
 the server's reason when a change is refused.
 
 ## Collections

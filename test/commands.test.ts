@@ -7,10 +7,10 @@ import { logoutCommand } from '../src/commands/logout.ts';
 import { readConfig, writeConfig } from '../src/config.ts';
 import { guessMimeType } from '../src/mime.ts';
 import { NOT_LOGGED_IN } from '../src/session.ts';
-import { BASE, bodyJson, createTestContext, json, mockFetch, stored, tempDir, tempFile, type Handler } from './helpers.ts';
+import { BASE, bodyJson, createTestContext, json, mockFetch, stored, tempDir, tempFile, type Handler, withBatchUploads } from './helpers.ts';
 
 /** A fake server where uploads of files named "bad*" fail validation. */
-const server: Handler = async (call) => {
+const server: Handler = withBatchUploads(async (call) => {
   if (call.method === 'POST' && call.url === `${BASE}/api/v1/uploads`) {
     const body = (await bodyJson(call.body)) as { filename: string; size: number };
 
@@ -53,7 +53,7 @@ const server: Handler = async (call) => {
   }
 
   throw new Error(`Unexpected ${call.method} ${call.url}`);
-};
+});
 
 describe('filecafe upload', () => {
   it('prints a JSON array with one result per file and exits 1 when any file fails', async () => {

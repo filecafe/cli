@@ -15,6 +15,7 @@ import {
 } from '../retention.ts';
 import { requireSession, type GlobalOptions } from '../session.ts';
 import { colorsFor, styledUrl } from '../terminal.ts';
+import { planBatches, uploadBatch, type BatchOutcome } from '../batch-upload.ts';
 import { uploadFile, type CompletedUpload } from '../upload.ts';
 
 export interface UploadCommandOptions {
@@ -306,93 +307,209 @@ export async function uploadCommand(
       });
     }
   } else {
-    let fatal: string | null = null;
     const valid = checked as ValidFile[];
     const debug = context.env.FILECAFE_DEBUG ? (message: string) => notice(`Debug: ${message}`) : undefined;
     const previews = createPreviewDrawer(valid, options, context, debug);
-    let nextPreviews = previews.draw(0);
+    const settled = valid.map(() => deferred<UploadResult>());
+    let fatal: string | null = null;
 
-    for (const [index, { file, size }] of valid.entries()) {
-      let result: UploadResult;
+    /** Record a file's outcome, applying --expires to an uploaded one first. */
+    const settle = (index: number, outcome: BatchOutcome) => {
+      const { file } = valid[index] as ValidFile;
+
+      if (!outcome.ok) {
+        const error = outcome.error.message;
+
+        // A bad token or unverified account will fail every remaining file the same way.
+        if (outcome.error instanceof ApiError && outcome.error.isFatal) {
+          fatal ??= error;
+        }
+
+        settled[index]?.resolve({ file, ok: false, error });
+
+        return;
+      }
+
+      const result = uploadedResult(file, outcome.upload);
+
+      settled[index]?.resolve(expiresDays === undefined ? result : applyExpiry(client, result, expiresDays));
+    };
+
+    /** The pre-batch way, and the only one for a single file: start, send and complete each file on its own. */
+    const uploadOne = async (index: number, variants: ImageVariants) => {
+      const { file, size } = valid[index] as ValidFile;
+      const filename = uploadFilename(file);
+      let lastDrawn = -Infinity;
 
       if (fatal !== null) {
-        result = { file, ok: false, error: fatal };
-      } else {
-        const filename = uploadFilename(file);
-        const mimeType = guessMimeType(filename);
-        let lastDrawn = -Infinity;
+        settle(index, { ok: false, error: new Error(fatal) });
 
-        try {
-          if (previews.willDraw(index)) {
-            progress.update(`Drawing previews for ${err.bold(filename)}...`);
+        return;
+      }
+
+      progress.update(`Uploading ${err.bold(filename)} (${formatBytes(size)})...`);
+
+      try {
+        const upload = await uploadFile({
+          client,
+          fetch: context.fetch,
+          sleep: context.sleep,
+          path: file,
+          filename,
+          size,
+          mimeType: guessMimeType(filename),
+          collectionId: options.collection,
+          variants,
+          concurrency: options.concurrency,
+          now: context.now,
+          onProgress: (uploaded, total) => {
+            // Bytes arrive in small chunks; redraw at most every 100 ms, and always at the end.
+            if (uploaded < total && context.now() - lastDrawn < 100) {
+              return;
+            }
+
+            lastDrawn = context.now();
+
+            if (uploaded > 0 && total > 0) {
+              const percent = Math.floor((uploaded / total) * 100);
+              progress.update(
+                `Uploading ${err.bold(filename)}  ${err.cyan(`${percent}%`)} (${formatBytes(uploaded)} / ${formatBytes(total)})`,
+              );
+            }
+          },
+        });
+
+        if (expiresDays !== undefined) {
+          progress.update(`Setting ${err.bold(filename)} to expire ${pluralDays(expiresDays)} after upload...`);
+        }
+
+        settle(index, { ok: true, upload });
+        await settled[index]?.promise;
+      } catch (error) {
+        settle(index, { ok: false, error: error instanceof Error ? error : new Error(String(error)) });
+      } finally {
+        progress.clear();
+      }
+    };
+
+    const indexes = valid.map((_, index) => index);
+    const uploading = (async () => {
+      try {
+        if (valid.length === 1) {
+          if (previews.willDraw(0)) {
+            progress.update(`Drawing previews for ${err.bold(uploadFilename(valid[0]?.file ?? ''))}...`);
           }
 
-          const variants = await nextPreviews;
-          // The next photo's previews are drawn while this file uploads.
-          nextPreviews = previews.draw(index + 1);
-          progress.update(`Uploading ${err.bold(filename)} (${formatBytes(size)})...`);
+          await uploadOne(0, await previews.draw(0));
 
-          const completed: CompletedUpload = await uploadFile({
+          return;
+        }
+
+        await uploadInBatches(indexes, previews, uploadOne);
+      } catch (error) {
+        // Never leave a file without an outcome: the results below wait for every one.
+        for (const index of indexes) {
+          settle(index, { ok: false, error: error instanceof Error ? error : new Error(String(error)) });
+        }
+      }
+    })();
+
+    /**
+     * Several files start and complete together, a batch at a time, while the next batch's previews
+     * are drawn; each file's bytes go up in parallel with a few others.
+     */
+    async function uploadInBatches(
+      all: number[],
+      drawer: ReturnType<typeof createPreviewDrawer>,
+      one: (index: number, variants: ImageVariants) => Promise<void>,
+    ) {
+      const batches = planBatches(all.map((index) => ({ index, size: (valid[index] as ValidFile).size })));
+      const totalBytes = valid.reduce((total, entry) => total + entry.size, 0);
+      const draw = async (batch: { index: number }[] | undefined) => {
+        const variants: ImageVariants[] = [];
+
+        for (const { index } of batch ?? []) {
+          variants.push(await drawer.draw(index));
+        }
+
+        return variants;
+      };
+      let batchesSupported = true;
+      let sentBytes = 0;
+      let lastDrawn = -Infinity;
+      let nextVariants = draw(batches[0]);
+
+      for (const [position, batch] of batches.entries()) {
+        if (fatal !== null) {
+          for (const { index } of batch) {
+            settle(index, { ok: false, error: new Error(fatal) });
+          }
+
+          continue;
+        }
+
+        const photos = batch.filter(({ index }) => drawer.willDraw(index)).length;
+
+        if (photos > 0) {
+          progress.update(`Drawing previews for ${photos} ${photos === 1 ? 'photo' : 'photos'}...`);
+        }
+
+        const variants = await nextVariants;
+        // The next batch's photos are drawn while this one uploads.
+        nextVariants = draw(batches[position + 1]);
+
+        if (batchesSupported) {
+          progress.update(`Uploading ${valid.length} files (${formatBytes(totalBytes)})...`);
+          batchesSupported = await uploadBatch({
             client,
             fetch: context.fetch,
             sleep: context.sleep,
-            path: file,
-            filename,
-            size,
-            mimeType,
-            collectionId: options.collection,
-            variants,
-            concurrency: options.concurrency,
             now: context.now,
-            onProgress: (uploaded, total) => {
-              // Bytes arrive in small chunks; redraw at most every 100 ms, and always at the end.
-              if (uploaded < total && context.now() - lastDrawn < 100) {
+            collectionId: options.collection,
+            concurrency: options.concurrency,
+            files: batch.map(({ index }, position) => {
+              const { file, size } = valid[index] as ValidFile;
+              const filename = uploadFilename(file);
+
+              return { path: file, filename, size, mimeType: guessMimeType(filename), variants: variants[position] };
+            }),
+            onBytes: (bytes) => {
+              sentBytes += bytes;
+
+              // Redraw at most every 100 ms, and always at the end.
+              if (sentBytes < totalBytes && context.now() - lastDrawn < 100) {
                 return;
               }
 
               lastDrawn = context.now();
-
-              if (uploaded > 0 && total > 0) {
-                const percent = Math.floor((uploaded / total) * 100);
-                progress.update(
-                  `Uploading ${err.bold(filename)}  ${err.cyan(`${percent}%`)} (${formatBytes(uploaded)} / ${formatBytes(total)})`,
-                );
-              }
+              const percent = totalBytes > 0 ? Math.floor((sentBytes / totalBytes) * 100) : 100;
+              progress.update(
+                `Uploading ${valid.length} files  ${err.cyan(`${percent}%`)} (${formatBytes(sentBytes)} / ${formatBytes(totalBytes)})`,
+              );
             },
+            onSettled: (position, outcome) => settle((batch[position] as { index: number }).index, outcome),
           });
 
-          result = {
-            file,
-            ok: true,
-            id: completed.id,
-            filename: completed.filename,
-            size: completed.size,
-            url: completed.url ?? null,
-            password_protected: Boolean(completed.password_protected),
-            ...(typeof completed.created_at === 'string' && { created_at: completed.created_at }),
-            ...(completed.expires_at !== undefined && { expires_at: completed.expires_at }),
-            ...(typeof completed.max_retention_days === 'number' && { max_retention_days: completed.max_retention_days }),
-          };
-
-          if (expiresDays !== undefined) {
-            progress.update(`Setting ${err.bold(filename)} to expire ${pluralDays(expiresDays)} after upload...`);
-            result = await applyExpiry(client, result, expiresDays);
+          if (batchesSupported) {
+            continue;
           }
-        } catch (error) {
-          result = { file, ok: false, error: error instanceof Error ? error.message : String(error) };
+        }
 
-          // A bad token or unverified account will fail every remaining file the same way.
-          if (error instanceof ApiError && error.isFatal) {
-            fatal = result.error;
-          }
-        } finally {
-          progress.clear();
+        // An older file.cafe without batch uploads.
+        for (const [position, { index }] of batch.entries()) {
+          await one(index, variants[position] ?? noVariants);
         }
       }
+    }
+
+    for (const [index, { file }] of valid.entries()) {
+      const result = await (settled[index] as Deferred<UploadResult>).promise;
 
       results.push(result);
 
       if (!options.json) {
+        progress.clear();
+
         if (result.ok && result.expiry_error !== undefined) {
           context.stderr.write(`${err.yellow(`${file}:`)} uploaded, but its expiry was not changed: ${result.expiry_error}\n`);
         }
@@ -412,6 +529,9 @@ export async function uploadCommand(
         }
       }
     }
+
+    await uploading;
+    progress.clear();
   }
 
   if (newCollectionName !== undefined && invalid.length === 0) {
@@ -472,6 +592,35 @@ export async function uploadCommand(
   }
 
   return results.every((result) => result.ok && result.expiry_error === undefined) && collectionError === null ? 0 : 1;
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T | Promise<T>) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T | Promise<T>) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+
+  return { promise, resolve };
+}
+
+function uploadedResult(file: string, completed: CompletedUpload): Extract<UploadResult, { ok: true }> {
+  return {
+    file,
+    ok: true,
+    id: completed.id,
+    filename: completed.filename,
+    size: completed.size,
+    url: completed.url ?? null,
+    password_protected: Boolean(completed.password_protected),
+    ...(typeof completed.created_at === 'string' && { created_at: completed.created_at }),
+    ...(completed.expires_at !== undefined && { expires_at: completed.expires_at }),
+    ...(typeof completed.max_retention_days === 'number' && { max_retention_days: completed.max_retention_days }),
+  };
 }
 
 /**

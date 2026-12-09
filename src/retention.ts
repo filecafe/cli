@@ -4,8 +4,11 @@ import { ApiError, type ApiClient } from './api.ts';
 export interface ChangedRetention {
   /** ISO 8601. */
   expires_at: string;
-  /** Days from the original upload. */
-  retention_days: number;
+  /**
+   * Whole days from upload to expires_at, rounded, or null when the server leaves it out. Not
+   * necessarily the days asked for, since the server caps the expiry at the file's limit.
+   */
+  retention_days: number | null;
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -63,9 +66,12 @@ export function overMaxMessage(maxDays: number): string {
   return `This file can be kept for at most ${pluralDays(maxDays)} from upload.`;
 }
 
-/** Choose how many days to keep one of the account's files, counted from its original upload. */
+/**
+ * Delete one of the account's files this many days from now. The server never sets it past the
+ * file's max_retention_days after upload, so use the expires_at it returns.
+ */
 export async function changeFileRetention(client: ApiClient, fileId: string, days: number): Promise<ChangedRetention> {
-  // Setting the same period twice changes nothing, so a retry after a dropped connection is safe.
+  // A retry after a dropped connection only moves the expiry by the seconds in between, so it's safe.
   const data = await client.request<Partial<ChangedRetention>>(
     'PATCH',
     `/api/v1/files/${encodeURIComponent(fileId)}/retention`,
@@ -79,7 +85,7 @@ export async function changeFileRetention(client: ApiClient, fileId: string, day
 
   return {
     expires_at: data.expires_at,
-    retention_days: typeof data.retention_days === 'number' ? data.retention_days : days,
+    retention_days: typeof data.retention_days === 'number' ? data.retention_days : null,
   };
 }
 

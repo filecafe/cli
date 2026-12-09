@@ -11,7 +11,7 @@ export interface ExpireOptions {
 
 const NOT_FOUND = 'No such file in your account, or it has already expired.';
 
-/** Choose how many days to keep one of the account's files, counted from its original upload. */
+/** Delete one of the account's files this many days from now, up to its limit after upload. */
 export async function expireCommand(
   file: string,
   daysArgument: string,
@@ -62,9 +62,9 @@ export async function expireCommand(
   } else if (context.stdout.isTTY) {
     const out = colorsFor(context.stdout, context.env);
 
-    context.stdout.write(
-      `${out.green('Expires')} ${formatExpiry(changed.expires_at)} ${out.gray(`(${pluralDays(changed.retention_days)} after upload)`)}\n`,
-    );
+    const afterUpload = changed.retention_days === null ? '' : ` ${out.gray(`(${pluralDays(changed.retention_days)} after upload)`)}`;
+
+    context.stdout.write(`${out.green('Expires')} ${formatExpiry(changed.expires_at)}${afterUpload}\n`);
   } else {
     context.stdout.write(`${changed.expires_at}\n`);
   }

@@ -85,7 +85,7 @@ const PART_URL_BATCH_SIZE = 50;
 /** Fetch a batch's URLs again once they are this old. file.cafe signs them for two hours. */
 const PART_URL_MAX_AGE_MS = 60 * 60 * 1000;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
@@ -335,42 +335,42 @@ async function putVariants(
   );
 }
 
-/**
- * Upload one file: start the upload, PUT each part (in parallel for multipart) and any previews,
- * then complete it. file.cafe checks the stored file when completing, so nothing else needs to be
- * sent back.
- */
-export async function uploadFile(options: UploadOptions): Promise<CompletedUpload> {
-  const { client, size } = options;
+/** Open the file to upload, refusing it when it no longer has the size it was started with. */
+export async function openFile(options: Pick<UploadOptions, 'path' | 'size'>): Promise<Blob> {
   const blob = await openAsBlob(options.path);
 
-  if (blob.size !== size) {
+  if (blob.size !== options.size) {
     throw new Error(`${options.path} changed size while uploading. Please retry.`);
   }
 
-  const fields = {
-    filename: options.filename,
-    size,
-    mime_type: options.mimeType,
-    ...(options.collectionId ? { collection_id: options.collectionId } : {}),
+  return blob;
+}
+
+/**
+ * The fields that start an upload, and separately its preview fields: preview bytes count toward
+ * the upload allowance, so a start refused with them is tried again without them.
+ */
+export function startFields(options: UploadOptions): { fields: Record<string, string | number>; previewFields: Record<string, number> } {
+  return {
+    fields: {
+      filename: options.filename,
+      size: options.size,
+      mime_type: options.mimeType,
+      ...(options.collectionId ? { collection_id: options.collectionId } : {}),
+    },
+    previewFields: variantFields(options.variants),
   };
-  const previewFields = variantFields(options.variants);
-  let started: StartedUpload;
+}
 
-  try {
-    started = await client.request<StartedUpload>('POST', '/api/v1/uploads', { ...fields, ...previewFields });
-  } catch (error) {
-    // Preview bytes count toward the upload allowance, so a file that fits on its own can be
-    // refused with them. Previews never make an upload fail: try once more without them.
-    if (!(error instanceof ApiError && error.status === 422) || Object.keys(previewFields).length === 0) {
-      throw error;
-    }
-
-    started = await client.request<StartedUpload>('POST', '/api/v1/uploads', fields);
-  }
-
+/**
+ * PUT a started upload's bytes (each part in parallel for multipart) and any previews to the URLs
+ * its start response signed. `startedAt` is when that response arrived, so part URLs from it are
+ * fetched again once they are too old.
+ */
+export async function transferFile(options: UploadOptions, started: StartedUpload, blob: Blob, startedAt: number): Promise<void> {
+  const { size } = options;
   const { targets, partSize } = planTransfer(started, size);
-  const partUrls = createPartUrls(options, started, targets);
+  const partUrls = createPartUrls(options, started, targets, startedAt);
   const controller = new AbortController();
   let uploadedBytes = 0;
 
@@ -397,6 +397,31 @@ export async function uploadFile(options: UploadOptions): Promise<CompletedUploa
 
   // A failed original aborts its previews too (they never reject).
   await Promise.all([partsUploaded, variantsUploaded]);
+}
+
+/**
+ * Upload one file: start the upload, PUT each part (in parallel for multipart) and any previews,
+ * then complete it. file.cafe checks the stored file when completing, so nothing else needs to be
+ * sent back.
+ */
+export async function uploadFile(options: UploadOptions): Promise<CompletedUpload> {
+  const { client } = options;
+  const blob = await openFile(options);
+  const { fields, previewFields } = startFields(options);
+  let started: StartedUpload;
+
+  try {
+    started = await client.request<StartedUpload>('POST', '/api/v1/uploads', { ...fields, ...previewFields });
+  } catch (error) {
+    // Previews never make an upload fail: try once more without them.
+    if (!(error instanceof ApiError && error.status === 422) || Object.keys(previewFields).length === 0) {
+      throw error;
+    }
+
+    started = await client.request<StartedUpload>('POST', '/api/v1/uploads', fields);
+  }
+
+  await transferFile(options, started, blob, (options.now ?? Date.now)());
 
   return client.request<CompletedUpload>(
     'PUT',
@@ -416,10 +441,10 @@ interface PartUrlBatch {
  * from the start response; later ones, and any batch older than PART_URL_MAX_AGE_MS, are fetched
  * when a part in them is about to be uploaded. Each fetch also renews the upload's expiry.
  */
-function createPartUrls(options: UploadOptions, started: StartedUpload, targets: SignedTarget[]) {
+function createPartUrls(options: UploadOptions, started: StartedUpload, targets: SignedTarget[], startedAt: number) {
   const now = options.now ?? Date.now;
   const batches = new Map<number, PartUrlBatch>([
-    [0, { fetchedAt: now(), targets: Promise.resolve(targets.slice(0, PART_URL_BATCH_SIZE)) }],
+    [0, { fetchedAt: startedAt, targets: Promise.resolve(targets.slice(0, PART_URL_BATCH_SIZE)) }],
   ]);
 
   const fetchBatch = async (batch: number): Promise<SignedTarget[]> => {
