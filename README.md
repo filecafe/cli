@@ -45,8 +45,8 @@ echo "$FILECAFE_TOKEN" | filecafe login --with-token   # validate and save
 Other account commands:
 
 ```sh
-filecafe whoami          # Logged in to https://file.cafe as Ada (ada@example.com)
-filecafe whoami --json   # {"name":"Ada","email":"ada@example.com","url":"https://file.cafe","token_source":"config"}
+filecafe whoami          # Logged in to https://file.cafe as Ada (ada@example.com), and how long uploads are kept
+filecafe whoami --json   # {"name":"Ada","email":"ada@example.com","email_verified":true,"file_retention":{"default_days":7,"max_days":14},...}
 filecafe logout          # revoke the saved token on file.cafe and delete it locally
 ```
 
@@ -65,6 +65,7 @@ filecafe upload *.png --new-collection "Shots" # share them all on one collectio
 filecafe upload report.pdf --json              # machine-readable output
 filecafe upload big.mov --quiet                # no progress output
 filecafe upload photo.jpg --no-previews        # skip drawing image previews (faster in CI)
+filecafe upload draft.pdf --expires 3d         # delete it 3 days after upload instead of your default
 ```
 
 In a terminal each upload ends with a summary:
@@ -73,8 +74,12 @@ In a terminal each upload ends with a summary:
 Successfully uploaded screenshot.png
 URL:     https://file.cafe/9e54VITGmPY.png
 Size:    1.2 MB
-Expires: November 7th 2026
+Expires: November 7th 2026 (7 days after upload)
+
+Keep it up to 14 days from upload with: filecafe expire https://file.cafe/9e54VITGmPY.png 14d
 ```
+
+The last line, on stderr, only appears when your account lets you keep the file longer.
 
 When the output is piped (scripts, CI, AI agents) or with `--quiet`, stdout is just the share URLs, one per line.
 
@@ -114,7 +119,9 @@ A single JSON array on stdout with one object per input file, in the order given
     "size": 482113,
     "url": "https://file.cafe/...",
     "password_protected": false,
-    "expires_at": "2026-11-07T12:00:00+00:00"
+    "created_at": "2026-10-31T12:00:00+00:00",
+    "expires_at": "2026-11-07T12:00:00+00:00",
+    "max_retention_days": 14
   },
   {
     "file": "missing.png",
@@ -124,9 +131,38 @@ A single JSON array on stdout with one object per input file, in the order given
 ]
 ```
 
-`expires_at` is `null` for files that never expire. With `--new-collection` the output is an object instead; see [Collections](#collections).
+`expires_at` is `null` for files that never expire. `max_retention_days` is the most days after
+`created_at` the file can be kept (see [How long files are kept](#how-long-files-are-kept)). If
+`--expires` couldn't be applied to a file that uploaded, its object also has an `expiry_error`
+saying why, and the file keeps its default expiry. With `--new-collection` the output is an object
+instead; see [Collections](#collections).
 
-The exit code is `0` if every file uploaded and `1` if any failed.
+The exit code is `0` if every file uploaded (and took its `--expires`), and `1` otherwise.
+
+### How long files are kept
+
+Your account decides how long uploads are kept; `filecafe whoami` shows it.
+
+- On a free account, new uploads are deleted a set number of days after upload, and you can choose
+  any whole number of days from 1 up to your account's limit for each file, at any time. Days always
+  count from the original upload, so changing them doesn't restart the clock, and a choice that
+  would already have ended is refused.
+- On a paid plan, files are kept until you delete them (`expires_at` is `null`, shown as `Never`),
+  and their expiry can't be changed.
+- An account whose email address isn't verified yet can't change expiry.
+
+Choose the period when uploading, or change it later by share URL or ID:
+
+```sh
+filecafe upload draft.pdf --expires 3d                     # 3 days after upload ("3" works too)
+filecafe expire https://file.cafe/9e54VITGmPY.png 14d      # change an uploaded file
+filecafe expire 9d3c3f8e-5a8b-4c1e-9f0a-2b7d6e4c1a90 1 --json
+```
+
+`--expires` is checked against your account before anything is uploaded, and applied to each file
+right after it uploads. `expire` prints the new expiry date in a terminal, the new `expires_at`
+when piped, and `{"id", "expires_at", "retention_days"}` with `--json`. Both exit with `1` and
+the server's reason when a change is refused.
 
 ## Collections
 
@@ -283,7 +319,7 @@ the user `collection.url` instead. If the command fails with "Not logged in", as
 `npx filecafe login` (or set `FILECAFE_TOKEN`) and then try again.
 ```
 
-Agents can run `filecafe --help`, `filecafe upload --help` and `filecafe collections --help` to see every option with examples.
+Agents can run `filecafe --help`, `filecafe upload --help`, `filecafe expire --help` and `filecafe collections --help` to see every option with examples.
 
 ## Development
 

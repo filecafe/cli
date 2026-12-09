@@ -24,8 +24,12 @@ export interface CompletedUpload {
   password_protected: boolean;
   size: number;
   url: string | null;
+  /** ISO 8601. Missing from older servers. */
+  created_at?: string;
   /** ISO 8601; null when the file never expires. Missing from older servers. */
   expires_at?: string | null;
+  /** The most days from created_at the owner may keep the file. Missing from older servers. */
+  max_retention_days?: number;
 }
 
 /** An error while transferring bytes to the upload server. */

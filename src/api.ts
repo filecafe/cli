@@ -253,3 +253,53 @@ export async function fetchMe(client: ApiClient): Promise<Me> {
 
   return { name: typeof me.name === 'string' ? me.name : '', email: me.email };
 }
+
+/** How long a free account's uploads are kept, in days from upload. */
+export interface FileRetention {
+  default_days: number;
+  max_days: number;
+}
+
+export interface Account extends Me {
+  email_verified: boolean;
+  /**
+   * null while a paid plan keeps files until they are deleted; undefined when the server is too
+   * old to let owners choose how long files are kept.
+   */
+  file_retention?: FileRetention | null;
+}
+
+function toFileRetention(value: unknown): FileRetention | null | undefined {
+  if (value === null) {
+    return null;
+  }
+
+  if (
+    value &&
+    typeof value === 'object' &&
+    'default_days' in value &&
+    'max_days' in value &&
+    typeof value.default_days === 'number' &&
+    typeof value.max_days === 'number'
+  ) {
+    return { default_days: value.default_days, max_days: value.max_days };
+  }
+
+  return undefined;
+}
+
+/** The token's account. Unlike /me, this answers before the email address is verified. */
+export async function fetchAccount(client: ApiClient): Promise<Account> {
+  const account = await client.request<Record<string, unknown>>('GET', '/api/v1/account', undefined, { idempotent: true });
+
+  if (!account || typeof account.email !== 'string') {
+    throw new ApiError('Unexpected response from /api/v1/account.', null);
+  }
+
+  return {
+    name: typeof account.name === 'string' ? account.name : '',
+    email: account.email,
+    email_verified: account.email_verified !== false,
+    ...('file_retention' in account && { file_retention: toFileRetention(account.file_retention) }),
+  };
+}

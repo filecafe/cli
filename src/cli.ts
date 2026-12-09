@@ -2,6 +2,7 @@
 import { Command } from 'commander';
 import { ApiError } from './api.ts';
 import { collectionsCommand, createCollectionCommand } from './commands/collections.ts';
+import { expireCommand } from './commands/expire.ts';
 import { loginCommand } from './commands/login.ts';
 import { logoutCommand } from './commands/logout.ts';
 import { upgradeCommand } from './commands/upgrade.ts';
@@ -20,6 +21,8 @@ Examples:
   $ filecafe upload a.png b.mp4 --json      # machine-readable results (for scripts and AI agents)
   $ filecafe upload ./build.zip | pbcopy    # copy the share URL to the clipboard
   $ filecafe upload *.png --new-collection "Screenshots"   # share several files on one page
+  $ filecafe upload notes.txt --expires 3d  # delete it 3 days after upload instead of your default
+  $ filecafe expire <url> 3d                # change when an uploaded file is deleted
   $ filecafe collections                    # list your collections and their IDs
   $ filecafe collections create "Inbox"     # an empty collection to upload into with --collection
   $ FILECAFE_TOKEN=... npx filecafe upload notes.txt --json   # CI / headless
@@ -40,9 +43,17 @@ Output:
   Piped or --quiet: one share URL per line on stdout, in the order the files were given.
   --json:  a JSON array on stdout with one object per input file:
              {"file": "a.png", "ok": true, "id": "...", "filename": "a.png", "size": 1234,
-              "url": "https://file.cafe/...", "password_protected": false, "expires_at": "2026-11-07T12:00:00+00:00"}
+              "url": "https://file.cafe/...", "password_protected": false,
+              "created_at": "2026-12-08T12:00:00+00:00", "expires_at": "2026-12-15T12:00:00+00:00",
+              "max_retention_days": 14}
              {"file": "b.png", "ok": false, "error": "No such file."}
+           "expires_at" is null when the file never expires (paid plans).
   Exit code is 0 if every file uploaded, 1 if any failed.
+
+  Files are deleted a number of days after upload set by your account (paid plans keep them until
+  deleted); "filecafe whoami" shows how long. --expires <days> chooses another period, from 1 day
+  up to your account's limit, counted from the upload. If it can't be applied to an uploaded file,
+  the file keeps the default, its JSON result gets an "expiry_error", and the exit code is 1.
 
   Photos (JPEG, PNG, WebP, AVIF, GIF up to 32 MiB) get a thumbnail, tile and resized preview,
   drawn on this machine with the optional sharp package, like uploads from the website. Without
@@ -60,6 +71,7 @@ Examples:
   $ filecafe upload video.mp4 --collection 0b6f9a2e-3c1d-4f7a-9e5b-2d8c4a1f6e3b
   $ filecafe upload shots/*.png --new-collection "Launch screenshots"
   $ filecafe upload build.zip --quiet | pbcopy
+  $ filecafe upload draft.pdf --expires 1d   # deleted one day after upload
   $ FILECAFE_TOKEN=... filecafe upload logs.txt --json   # no saved login needed
 `;
 
@@ -131,7 +143,7 @@ export function createProgram(context: Context): Command {
   program
     .command('whoami')
     .description('Show the account you are logged in as')
-    .option('--json', 'print {"name","email","url","token_source"} as JSON')
+    .option('--json', 'print {"name","email","email_verified","file_retention","url","token_source"} as JSON')
     .addHelpText('after', '\nExamples:\n  $ filecafe whoami\n  $ filecafe whoami --json\n')
     .action((options: { json?: boolean }, command: Command) =>
       execute(context, () => whoamiCommand(options, globals(command), context)),
@@ -143,6 +155,7 @@ export function createProgram(context: Context): Command {
     .argument('<files...>', 'files to upload (uploaded one after another)')
     .option('--collection <uuid>', 'add the files to this existing collection (see "filecafe collections")')
     .option('--new-collection <name>', 'create a collection with this name holding the uploaded files')
+    .option('--expires <days>', 'delete the files this many days after upload, e.g. 3 or 3d (up to your account\'s limit)')
     .option('--json', 'print a JSON array of per-file results on stdout')
     .option('-q, --quiet', 'no progress or notices on stderr (errors are still printed)')
     .option('--no-previews', "don't draw image previews for photos (env: FILECAFE_NO_PREVIEWS)")
@@ -189,6 +202,29 @@ export function createProgram(context: Context): Command {
     )
     .action((name: string, options: { json?: boolean }, command: Command) =>
       execute(context, () => createCollectionCommand(name, options, globals(command), context)),
+    );
+
+  program
+    .command('expire')
+    .description('Choose how many days after upload one of your files is deleted')
+    .argument('<file>', 'the file\'s share URL or ID (as printed by upload)')
+    .argument('<days>', 'days to keep it, counted from when it was uploaded, e.g. 3 or 3d')
+    .option('--json', 'print {"id", "expires_at", "retention_days"} as JSON')
+    .addHelpText(
+      'after',
+      '\nDays always count from the original upload, so changing them doesn\'t restart the clock, and a\n' +
+        'period that would already have ended is refused. The longest allowed depends on your account;\n' +
+        '"filecafe whoami" shows it. Files on a paid plan never expire, so they can\'t be changed.\n' +
+        '\nOutput:\n' +
+        '  Terminal: the new expiry date.\n' +
+        '  Piped: the new expires_at (ISO 8601).\n' +
+        '  --json: {"id", "expires_at", "retention_days"}\n' +
+        '\nExamples:\n' +
+        '  $ filecafe expire https://file.cafe/9e54VITGmPY.png 3d\n' +
+        '  $ filecafe expire 9d3c3f8e-5a8b-4c1e-9f0a-2b7d6e4c1a90 1\n',
+    )
+    .action((file: string, days: string, options: { json?: boolean }, command: Command) =>
+      execute(context, () => expireCommand(file, days, options, globals(command), context)),
     );
 
   program

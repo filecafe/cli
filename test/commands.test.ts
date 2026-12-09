@@ -207,7 +207,7 @@ describe('filecafe upload', () => {
 
 describe('filecafe whoami / logout', () => {
   it('prints the account as JSON', async () => {
-    const { fetch } = mockFetch(() => json(200, { data: { name: 'Ada', email: 'ada@example.com' } }));
+    const { fetch } = mockFetch(() => json(200, { data: { name: 'Ada', email: 'ada@example.com', email_verified: true } }));
     const { context, stdout } = await createTestContext(fetch);
     await writeConfig(context, { url: BASE, token: 'saved' });
 
@@ -215,6 +215,7 @@ describe('filecafe whoami / logout', () => {
     assert.deepEqual(JSON.parse(stdout()), {
       name: 'Ada',
       email: 'ada@example.com',
+      email_verified: true,
       url: BASE,
       token_source: 'config',
     });

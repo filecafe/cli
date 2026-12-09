@@ -1,10 +1,18 @@
 import { stat } from 'node:fs/promises';
 import { basename, extname } from 'node:path';
-import { ApiError } from '../api.ts';
+import { ApiError, fetchAccount, type ApiClient } from '../api.ts';
 import { createCollection, CollectionIncompleteError, validateCollectionName, type Collection } from '../collections.ts';
 import { CliError, type Context } from '../context.ts';
 import { guessMimeType } from '../mime.ts';
 import { drawPreviews, isPreviewImage, noVariants, type ImageVariants } from '../previews.ts';
+import {
+  changeFileRetention,
+  isUuid,
+  overMaxMessage,
+  parseRetentionDays,
+  pluralDays,
+  retentionDaysBetween,
+} from '../retention.ts';
 import { requireSession, type GlobalOptions } from '../session.ts';
 import { colorsFor, styledUrl } from '../terminal.ts';
 import { uploadFile, type CompletedUpload } from '../upload.ts';
@@ -13,6 +21,8 @@ export interface UploadCommandOptions {
   collection?: string;
   /** Name of a collection to create from the uploaded files. */
   newCollection?: string;
+  /** Days to keep each file from upload, e.g. "3" or "3d", instead of the account's default. */
+  expires?: string;
   json?: boolean;
   quiet?: boolean;
   /** False (--no-previews) uploads photos without drawing previews. */
@@ -30,11 +40,13 @@ export type UploadResult =
       size: number;
       url: string | null;
       password_protected: boolean;
+      created_at?: string;
       expires_at?: string | null;
+      max_retention_days?: number;
+      /** Why --expires could not be applied; the file is uploaded and keeps its default expiry. */
+      expiry_error?: string;
     }
   | { file: string; ok: false; error: string };
-
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MAX_FILENAME_LENGTH = 255;
 
 /** The name sent to the server: a basename without slashes or control characters, at most 255 characters. */
@@ -55,6 +67,20 @@ export function uploadFilename(path: string): string {
   const keep = extension.length > 0 && extension.length <= 16 ? extension : [];
 
   return characters.slice(0, MAX_FILENAME_LENGTH - keep.length).join('') + keep.join('');
+}
+
+/**
+ * When a file is deleted: "Never", or "November 7th 2026 (7 days after upload)" when the upload
+ * time is known.
+ */
+export function describeExpiry(expiresAt: string | null, createdAt?: string | null): string {
+  if (expiresAt === null) {
+    return 'Never';
+  }
+
+  const days = retentionDaysBetween(createdAt, expiresAt);
+
+  return days === null ? formatExpiry(expiresAt) : `${formatExpiry(expiresAt)} (${pluralDays(days)} after upload)`;
 }
 
 /** "November 7th 2026", in the local time zone. */
@@ -86,7 +112,7 @@ export function collectionSummary(collection: Collection, url: string, color: Re
 }
 
 function summary(
-  result: { filename: string; size: number; expires_at?: string | null },
+  result: { filename: string; size: number; created_at?: string; expires_at?: string | null },
   url: string,
   color: ReturnType<typeof colorsFor>,
 ): string {
@@ -97,7 +123,7 @@ function summary(
   ];
 
   if (result.expires_at !== undefined) {
-    lines.push(`${color.gray('Expires:')} ${result.expires_at === null ? 'Never' : formatExpiry(result.expires_at)}`);
+    lines.push(`${color.gray('Expires:')} ${describeExpiry(result.expires_at, result.created_at)}`);
   }
 
   return `${lines.join('\n')}\n`;
@@ -205,7 +231,7 @@ export async function uploadCommand(
   globals: GlobalOptions,
   context: Context,
 ): Promise<number> {
-  if (options.collection !== undefined && !UUID_PATTERN.test(options.collection)) {
+  if (options.collection !== undefined && !isUuid(options.collection)) {
     throw new CliError(`Invalid --collection "${options.collection}". Expected a collection UUID.`);
   }
 
@@ -223,6 +249,18 @@ export async function uploadCommand(
     }
 
     newCollectionName = checked.name;
+  }
+
+  let expiresDays: number | undefined;
+
+  if (options.expires !== undefined) {
+    const parsed = parseRetentionDays(options.expires);
+
+    if ('error' in parsed) {
+      throw new CliError(`Invalid --expires: ${parsed.error}`);
+    }
+
+    expiresDays = parsed.days;
   }
 
   if (files.length === 0) {
@@ -245,6 +283,10 @@ export async function uploadCommand(
   };
 
   const { client } = await requireSession(context, globals, notice);
+
+  if (expiresDays !== undefined) {
+    await checkExpiresAllowed(client, expiresDays);
+  }
 
   const checked = await Promise.all(files.map(validateFile));
   const invalid = checked.filter((entry): entry is { file: string; error: string } => 'error' in entry);
@@ -327,8 +369,15 @@ export async function uploadCommand(
             size: completed.size,
             url: completed.url ?? null,
             password_protected: Boolean(completed.password_protected),
+            ...(typeof completed.created_at === 'string' && { created_at: completed.created_at }),
             ...(completed.expires_at !== undefined && { expires_at: completed.expires_at }),
+            ...(typeof completed.max_retention_days === 'number' && { max_retention_days: completed.max_retention_days }),
           };
+
+          if (expiresDays !== undefined) {
+            progress.update(`Setting ${err.bold(filename)} to expire ${pluralDays(expiresDays)} after upload...`);
+            result = await applyExpiry(client, result, expiresDays);
+          }
         } catch (error) {
           result = { file, ok: false, error: error instanceof Error ? error.message : String(error) };
 
@@ -344,6 +393,10 @@ export async function uploadCommand(
       results.push(result);
 
       if (!options.json) {
+        if (result.ok && result.expiry_error !== undefined) {
+          context.stderr.write(`${err.yellow(`${file}:`)} uploaded, but its expiry was not changed: ${result.expiry_error}\n`);
+        }
+
         if (result.ok && result.url && showSummary) {
           context.stdout.write(`${summaries++ > 0 ? '\n' : ''}${summary(result, styledUrl(context.stdout, context.env, result.url), out)}`);
         } else if (result.ok && result.url) {
@@ -414,5 +467,80 @@ export async function uploadCommand(
     context.stderr.write(`${err.red('Nothing was uploaded.')}\n`);
   }
 
-  return results.every((result) => result.ok) && collectionError === null ? 0 : 1;
+  if (showSummary && !options.json && expiresDays === undefined) {
+    printKeepLongerHint(results, context);
+  }
+
+  return results.every((result) => result.ok && result.expiry_error === undefined) && collectionError === null ? 0 : 1;
+}
+
+/**
+ * Refuse --expires before uploading anything when the account can't use it: a paid plan keeps
+ * files until they are deleted, an unverified account can't change expiry, and no file may be
+ * kept longer than the account's limit.
+ */
+async function checkExpiresAllowed(client: ApiClient, days: number): Promise<void> {
+  const account = await fetchAccount(client);
+
+  if (!account.email_verified) {
+    throw new CliError('Verify your email address on file.cafe before choosing how long files are kept.');
+  }
+
+  if (account.file_retention === undefined) {
+    throw new CliError(`${client.baseUrl} does not support choosing how long files are kept. Upload without --expires.`);
+  }
+
+  if (account.file_retention === null) {
+    throw new CliError('Files do not expire while your subscription is active. Upload without --expires.');
+  }
+
+  if (days > account.file_retention.max_days) {
+    throw new CliError(`Invalid --expires: files can be kept for at most ${pluralDays(account.file_retention.max_days)} from upload.`);
+  }
+}
+
+/** Change an uploaded file's expiry; a failure is recorded on the result, which stays uploaded. */
+async function applyExpiry(
+  client: ApiClient,
+  result: Extract<UploadResult, { ok: true }>,
+  days: number,
+): Promise<Extract<UploadResult, { ok: true }>> {
+  if (result.max_retention_days !== undefined && days > result.max_retention_days) {
+    return { ...result, expiry_error: overMaxMessage(result.max_retention_days) };
+  }
+
+  try {
+    const changed = await changeFileRetention(client, result.id, days);
+
+    return { ...result, expires_at: changed.expires_at };
+  } catch (error) {
+    return { ...result, expiry_error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
+/** In a terminal, say how to keep uploads longer when the account allows it. */
+function printKeepLongerHint(results: UploadResult[], context: Context): void {
+  const extendable = results.flatMap((result) => {
+    if (!result.ok || !result.url || !result.expires_at || result.max_retention_days === undefined) {
+      return [];
+    }
+
+    const days = retentionDaysBetween(result.created_at, result.expires_at);
+
+    return days !== null && days < result.max_retention_days ? [{ url: result.url, max: result.max_retention_days }] : [];
+  });
+
+  const first = extendable[0];
+
+  if (!first) {
+    return;
+  }
+
+  const max = Math.max(...extendable.map((entry) => entry.max));
+  const target = extendable.length === 1 ? first.url : '<url>';
+  const err = colorsFor(context.stderr, context.env);
+
+  context.stderr.write(
+    `\n${err.gray(`Keep ${extendable.length === 1 ? 'it' : 'them'} up to ${pluralDays(max)} from upload with: filecafe expire ${target} ${max}d`)}\n`,
+  );
 }
