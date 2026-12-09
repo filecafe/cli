@@ -83,7 +83,7 @@ The last line, on stderr, only appears when your account lets you keep the file 
 
 When the output is piped (scripts, CI, AI agents) or with `--quiet`, stdout is just the share URLs, one per line.
 
-Files are uploaded one after another; large files (over 64 MiB) are split into parts that upload in parallel. Every input is checked before anything is uploaded: if any path is missing or is not a regular file, nothing is uploaded.
+Several files upload together, a few at a time, with one progress line for all of them: they go up in batches of up to 50 files and 256 MiB, with up to 4 files transferring at once. Files of 50 MiB or more upload on their own, and large files (over 64 MiB) are split into parts that upload in parallel. However they upload, results are printed in the order you passed the files. Every input is checked before anything is uploaded: if any path is missing or is not a regular file, nothing is uploaded.
 
 ### Image previews
 
@@ -96,7 +96,7 @@ filecafe as an optional dependency.
   thumbnail and tile but no resized preview, so their animation is kept. HEIC and PDF files upload
   without previews.
 - Photos are turned upright using their EXIF orientation first, like a browser shows them.
-- With several files, the next photo's previews are drawn while the current file uploads.
+- With several files, the next batch's previews are drawn while the current batch uploads.
 - Previews never make an upload fail. If sharp isn't installed (for example with
   `npm install --omit=optional`) or can't load on your platform, if a photo can't be read, or if a
   preview fails to upload, the file uploads without it. Set `FILECAFE_DEBUG=1` to see why a photo
