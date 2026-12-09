@@ -153,7 +153,7 @@ export function createProgram(context: Context): Command {
   program
     .command('upload')
     .description('Upload one or more files and print their share URLs')
-    .argument('<files...>', 'files to upload (uploaded one after another)')
+    .argument('<files...>', 'files to upload (several upload together, a few at a time)')
     .option('--collection <uuid>', 'add the files to this existing collection (see "filecafe collections")')
     .option('--new-collection <name>', 'create a collection with this name holding the uploaded files')
     .option('--expires <days>', 'delete the files this many days after upload, e.g. 3 or 3d (up to your account\'s limit)')
