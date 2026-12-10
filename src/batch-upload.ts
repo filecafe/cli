@@ -14,9 +14,9 @@ import {
 export const MAX_BATCH_FILES = 50;
 
 /**
- * Tickets expire two hours after they start, so files are only started together while they can all
- * be sent long before then: files from BATCH_FILE_MAX_BYTES up start on their own, and a batch holds
- * at most MAX_BATCH_BYTES. The same limits as the website's.
+ * Uploads expire two hours after they start unless renewed, so files are only started together while
+ * they can all be sent long before then: files from BATCH_FILE_MAX_BYTES up start on their own, and a
+ * batch holds at most MAX_BATCH_BYTES. The same limits as the website's.
  */
 export const BATCH_FILE_MAX_BYTES = 50 * 1024 * 1024;
 export const MAX_BATCH_BYTES = 256 * 1024 * 1024;
